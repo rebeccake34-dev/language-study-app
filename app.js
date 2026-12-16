@@ -58,16 +58,50 @@ function merge(d){const f=fresh();if(!d||typeof d!=='object'||!d.w)return null;
   const o={...f,...d,w:{...f.w,...d.w},set:{...f.set,...d.set}};if(!LANGS[o.lang])o.lang='es';return o}
 let S;try{S=merge(JSON.parse(localStorage.getItem(KEY)))}catch(e){}S=S||fresh();
 let saveWarned=false;
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){if(!saveWarned){saveWarned=true;toast('这个浏览器没能保存进度，请不要用无痕模式')}}};
+const save=()=>{cloudSave();try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){if(!saveWarned){saveWarned=true;toast('这个浏览器没能保存进度，请不要用无痕模式')}}};
+/* ---------- 在 Claude 里打开时：进度存到账号，多设备同步 ---------- */
+const inClaude=!!(window.claude&&window.claude.use);
+let cloud=null,cloudState='',cloudReady=false,cloudT=0,cloudBusy=false,cloudAgain=false,lastJSON='',ctts=null;
+// 两份进度合并：每个词取最近一次练习的记录
+function combine(a,b){
+  const o=merge(JSON.parse(JSON.stringify(a)));
+  for(const l in b.w)for(const k in b.w[l]){const x=o.w[l]&&o.w[l][k],y=b.w[l][k];if(o.w[l]&&(!x||(y.t||0)>(x.t||0)))o.w[l][k]=y}
+  for(const f of ['k','days'])for(const k in b[f])o[f][k]=Math.max(o[f][k]||0,b[f][k]);
+  return o;
+}
+function cloudSave(){if(!cloudReady)return;clearTimeout(cloudT);cloudT=setTimeout(cloudPush,1500)}
+async function cloudPush(){
+  if(cloudBusy){cloudAgain=true;return}
+  const j=JSON.stringify(S);if(j===lastJSON)return;cloudBusy=true;
+  try{await cloud.set({json:j});lastJSON=j;cloudState='ok'}catch(e){cloudState='err'}
+  cloudBusy=false;if(cloudAgain){cloudAgain=false;cloudPush()}
+}
+async function connect(){
+  window.claude.use('tts').then(t=>{ctts=t}).catch(()=>{});
+  try{
+    const [db,user]=await Promise.all([window.claude.use('db'),window.claude.use('user')]);
+    const id=db&&user&&await user.id();if(!id){cloudState='none';return}
+    cloud=db.doc('data/users/'+id+'/progress');
+    cloud.onSnapshot(sn=>{
+      if(sn.metadata&&sn.metadata.fromCache)return;
+      let n=null;if(sn.exists)try{const j=sn.data().json;if(j===lastJSON){return}n=merge(JSON.parse(j));lastJSON=j}catch(e){}
+      const first=!cloudReady;cloudReady=true;cloudState='ok';
+      if(n){const keep={lang:S.lang,set:S.set};S=combine(S,n);if(!first)Object.assign(S,keep);else{S.set=n.set}
+        try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
+        if(!X&&!(document.activeElement&&document.activeElement.id==='paste'))render()}
+      cloudSave();
+    },()=>{cloudState='err'});
+  }catch(e){cloudState='err'}
+}
 const dayNum=(d=new Date())=>Math.floor(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/864e5);
 const GAP=[0,1,2,4,7,15,30,60];
 const rec=w=>S.w[w.lang][w.id];
 const due=l=>allWords(l).filter(w=>{const r=rec(w);return r&&r.d<=dayNum()}).sort((a,b)=>rec(a).d-rec(b).d);
 function mark(w,ok){
   const t=dayNum(),r=rec(w);
-  if(!r){if(ok)S.w[w.lang][w.id]={l:1,d:t+1}}
-  else if(!ok){r.l=1;r.d=t+1}
-  else if(r.d<=t){r.l=Math.min(7,r.l+1);r.d=t+GAP[r.l]}
+  if(!r){if(ok)S.w[w.lang][w.id]={l:1,d:t+1,t:Date.now()}}
+  else if(!ok){r.l=1;r.d=t+1;r.t=Date.now()}
+  else if(r.d<=t){r.l=Math.min(7,r.l+1);r.d=t+GAP[r.l];r.t=Date.now()}
 }
 function streak(){let t=dayNum(),n=0;if(!S.days[t])t--;while(S.days[t]){n++;t--}return n}
 
@@ -103,9 +137,12 @@ const genderNote=w=>w.g&&/^(l'|el agua|el hambre|les )/.test(w.s)?(w.g==='f'?'�
 const synth=window.speechSynthesis;let voices=[];
 const loadV=()=>{voices=synth?synth.getVoices():[]};if(synth){loadV();synth.addEventListener&&synth.addEventListener('voiceschanged',loadV)}
 const ttsLang=l=>l==='es'?S.set.accent:LANGS[l].tts;
-const canSay=l=>!!synth&&(!voices.length||voices.some(v=>v.lang.slice(0,2).toLowerCase()===l));
+const sysSay=l=>!!synth&&(voices.length?voices.some(v=>v.lang.slice(0,2).toLowerCase()===l):!ctts);
+const canSay=l=>sysSay(l)||!!ctts; // 没有系统语音时，在 Claude 里改用 Claude 朗读
+const hush=()=>{synth&&synth.cancel();ctts&&ctts.stop&&ctts.stop()};
 function say(t,l=S.lang){
   if(!canSay(l)){toast(`这台设备没有${LANGS[l].name}语音，请在系统设置里添加`);return}
+  if(!sysSay(l)){ctts.speak(t,{language:l==='es'?S.set.accent:l,rate:Math.max(.7,+S.set.rate)}).catch(e=>{if(e&&e.code==='not_granted')ctts=null});return}
   synth.cancel();const u=new SpeechSynthesisUtterance(t);
   u.lang=ttsLang(l);u.rate=+S.set.rate;
   const n=v=>v.lang.replace('_','-').toLowerCase();
@@ -204,8 +241,10 @@ function settings(){
   <label>朗读速度<select data-set="rate">${[[.65,'慢'],[.9,'正常'],[1.1,'快']].map(([v,n])=>`<option value="${v}" ${+s.rate===v?'selected':''}>${n}</option>`).join('')}</select></label>
   <label>日语显示罗马字<input type="checkbox" data-set="romaji" ${s.romaji?'checked':''}></label>
   <label>练习时自动朗读<input type="checkbox" data-set="auto" ${s.auto?'checked':''}></label>
-  <section class="block"><h2>备份进度</h2><p class="soft" style="margin-bottom:12px">进度只保存在这台设备的浏览器里。换手机或清理浏览器之前，先保存一份备份。</p>
-  <div class="acts"><button class="btn" data-act="export">保存备份</button><button class="btn second" data-act="import">恢复备份</button></div><input type="file" id="file" accept=".json,application/json" hidden></section></div>`;
+  <section class="block"><h2>进度</h2><p class="soft" style="margin-bottom:12px">${inClaude?{ok:'进度已保存到你的 Claude 账号，手机和电脑会同步。',err:'暂时连不上账号，进度先存在这台设备。',none:'没有登录账号，进度只存在这台设备。','':'正在连接你的账号…'}[cloudState]:'进度只保存在这台设备的浏览器里。换手机或清理浏览器之前，先保存一份备份。'}</p>
+  <div class="acts">${inClaude?'':'<button class="btn" data-act="export">保存备份文件</button><button class="btn second" data-act="import">从文件恢复</button>'}</div><input type="file" id="file" accept=".json,application/json" hidden></section>
+  <section class="block"><h2>在 Claude 版和 GitHub 版之间搬进度</h2><p class="soft" style="margin-bottom:12px">在一边点“复制进度”，到另一边粘贴，再点“合并进度”。两边学过的词都会保留。</p>
+  <button class="btn second" data-act="copy">复制进度</button><textarea id="paste" class="search" rows="3" aria-label="粘贴进度" placeholder="在这里粘贴进度"></textarea><button class="btn second" data-act="paste">合并进度</button></section></div>`;
 }
 
 /* ---------- 练习 ---------- */
@@ -246,7 +285,7 @@ function start(kind,d={}){
   if(!X.q.length){X=null;toast('这里暂时没有可以练的内容');return}
   document.body.style.overflow='hidden';$('#session').hidden=false;$('#main').inert=$('#nav').inert=$('#top').inert=true;show();
 }
-function close(){X=null;synth&&synth.cancel();document.body.style.overflow='';$('#session').hidden=true;$('#main').inert=$('#nav').inert=$('#top').inert=false;render(true)}
+function close(){X=null;hush();document.body.style.overflow='';$('#session').hidden=true;$('#main').inert=$('#nav').inert=$('#top').inert=false;render(true)}
 const wSay=w=>w.lang==='ja'&&hasKanji(w)?w.r:w.s;
 const ANSW={es:'áéíóúñü',fr:'éèêëàâçùûîïôœ'};
 function show(){
@@ -370,8 +409,10 @@ document.addEventListener('click',e=>{
   if(d.key){const t=$('#type'),a=t.selectionStart,z=t.selectionEnd;t.setRangeText(d.key,a,z,'end');return t.focus()}
   if(d.act==='next')return next();
   if(d.act==='quit')return close();
-  if(d.act==='mute'){X.mute=true;synth&&synth.cancel();X.q=X.q.map((x,i)=>i>=X.i&&x.type==='listen'?{...x,type:'rev'}:x);return show()}
+  if(d.act==='mute'){X.mute=true;hush();X.q=X.q.map((x,i)=>i>=X.i&&x.type==='listen'?{...x,type:'rev'}:x);return show()}
   if(d.act==='export'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));const t=new Date();a.download=`花砖外语备份-${t.getFullYear()}-${t.getMonth()+1}-${t.getDate()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);return toast('备份已保存')}
+  if(d.act==='copy'){const t=JSON.stringify(S),fb=()=>{const p=$('#paste');p.value=t;p.select();toast('请长按上面的文字手动复制')};return navigator.clipboard?navigator.clipboard.writeText(t).then(()=>toast('进度已复制'),fb):fb()}
+  if(d.act==='paste'){let n=null;try{n=merge(JSON.parse($('#paste').value.trim()))}catch(_){}if(!n)return toast('粘贴的内容不是花砖外语的进度');S=combine(S,n);save();render();return toast('进度已合并')}
   if(d.act==='import')return $('#file').click();
 });
 document.addEventListener('input',e=>{if(e.target.id==='q'){view.q=e.target.value;listWords()}});
@@ -387,4 +428,5 @@ document.addEventListener('keydown',e=>{
   const it=X.q[X.i];if(it&&it.o&&!X.done&&/^[1-4]$/.test(e.key)&&it.o[+e.key-1]!==undefined)check(it.o[+e.key-1]);
 });
 render();
-if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(inClaude)connect();
+else if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('sw.js').catch(()=>{});

@@ -153,3 +153,4 @@ td .n,td.n{font-size:19px;font-weight:500}
 .rows small .n,.fb .soft .n{font-size:16px;font-weight:500;line-height:1.5}
 .langs button{white-space:nowrap}
 .hero-text strong{text-wrap:balance}
+textarea.search{padding:10px 14px;display:block}
