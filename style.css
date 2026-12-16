@@ -154,3 +154,14 @@ td .n,td.n{font-size:19px;font-weight:500}
 .langs button{white-space:nowrap}
 .hero-text strong{text-wrap:balance}
 textarea.search{padding:10px 14px;display:block}
+/* 语法专题 */
+.unit.topic{grid-template-columns:34px minmax(0,1fr) auto}
+.unit.topic b .n{font-size:18px;font-family:var(--zh)}
+.num{font:800 24px var(--latin);color:var(--a)}
+.rules{margin:0;padding-left:1.2em;max-width:42em}.rules li{margin-bottom:10px}.rules li::marker{color:var(--a)}
+.fix .n{font-size:19px}.fix s{text-decoration-color:var(--bad);text-decoration-thickness:2px;color:var(--soft)}
+.fix .x,.fix .v{display:inline-block;width:1.8em;font-weight:700;color:var(--bad)}.fix .v{color:var(--ok)}
+.stem{font-size:28px}.stem:lang(ja){font-size:26px;line-height:2}
+.gap{display:inline-block;width:2.6em;border-bottom:3px solid var(--a);margin:0 .15em}
+.why{display:block;margin-top:4px;line-height:1.55}
+.opts .n:lang(ja){line-height:1.7}

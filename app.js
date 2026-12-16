@@ -47,13 +47,26 @@ function parse(lang,txt){
 }
 function stripP2(t){const j=jaSplit(t.replace(/[。、]$/,''));return {s:stripP(j.s),r:stripP(j.r)}}
 const flat=s=>stripP(s).toLowerCase().replace(/[\s]/g,'').replace(/’/g,"'");
+function parseG(lang,txt){
+  const out=[];let t;
+  for(const line of txt.split('\n')){const l=line.trim();if(!l)continue;const b=l.slice(2);
+    if(l[0]==='@'){const [id,n,sub]=b.split('|');t={i:out.length,id,n,sub,lang,p:[],rows:[],ex:[],bad:[],qs:[]};out.push(t)}
+    else if(l[0]==='-')t.p.push(b);
+    else if(l[0]==='|')t.rows.push(l.slice(1).split('|').map(x=>x.trim()));
+    else if(l[0]==='*'){const [n,zh]=b.split(' = ');t.ex.push({n,zh})}
+    else if(l[0]==='x'){const [a,c,why]=b.split(' = ');t.bad.push({a,c,why})}
+    else if(l[0]==='?'){const [n,zh,o,why]=b.split(' = ');const a=o.split(' / ');t.qs.push({n,zh,right:a[0],o:a,why,g:t})}
+  }
+  return out;
+}
+const G={es:parseG('es',window.GRAM_ES),ja:parseG('ja',window.GRAM_JA),fr:parseG('fr',window.GRAM_FR)};
 const C={es:parse('es',window.COURSE_ES),ja:parse('ja',window.COURSE_JA),fr:parse('fr',window.COURSE_FR)};
 const V={es:window.VERBS_ES,ja:window.VERBS_JA,fr:window.VERBS_FR};
 const allWords=l=>C[l].flatMap(u=>u.words);
 
 /* ---------- 进度 ---------- */
 const KEY='language-study-app-v1';
-const fresh=()=>({lang:'es',w:{es:{},ja:{},fr:{}},k:{},days:{},set:{accent:'es-ES',rate:.9,romaji:true,auto:true}});
+const fresh=()=>({lang:'es',w:{es:{},ja:{},fr:{}},k:{},g:{},days:{},set:{accent:'es-ES',rate:.9,romaji:true,auto:true}});
 function merge(d){const f=fresh();if(!d||typeof d!=='object'||!d.w)return null;
   const o={...f,...d,w:{...f.w,...d.w},set:{...f.set,...d.set}};if(!LANGS[o.lang])o.lang='es';return o}
 let S;try{S=merge(JSON.parse(localStorage.getItem(KEY)))}catch(e){}S=S||fresh();
@@ -66,6 +79,7 @@ let cloud=null,cloudState='',cloudReady=false,cloudT=0,cloudBusy=false,cloudAgai
 function combine(a,b){
   const o=merge(JSON.parse(JSON.stringify(a)));
   for(const l in b.w)for(const k in b.w[l]){const x=o.w[l]&&o.w[l][k],y=b.w[l][k];if(o.w[l]&&(!x||(y.t||0)>(x.t||0)))o.w[l][k]=y}
+  for(const k in b.g||{}){const x=o.g[k],y=b.g[k];if(!x||(y.t||0)>(x.t||0))o.g[k]=y}
   for(const f of ['k','days'])for(const k in b[f])o[f][k]=Math.max(o[f][k]||0,b[f][k]);
   return o;
 }
@@ -120,6 +134,10 @@ function ruby(s,r){
   while(b<s.length-a&&b<r.length-a&&s[s.length-1-b]===r[r.length-1-b])b++;
   return esc(s.slice(0,a))+`<ruby>${esc(s.slice(a,s.length-b))}<rt>${esc(r.slice(a,r.length-b))}</rt></ruby>`+esc(s.slice(s.length-b));
 }
+const gk=t=>t.lang+':'+t.id,grec=t=>S.g[gk(t)];
+const gdue=l=>G[l].filter(t=>grec(t)&&grec(t).d<=dayNum());
+const unb=s=>s.replace(/\[[^\]]+\]/g,'');
+const ktxt=s=>esc(s).replace(/([一-龯々]+)\[([^\]]+)\]/g,'<ruby>$1<rt>$2</rt></ruby>');
 const nat=(h,l=S.lang,c='')=>`<span class="n ${c}" lang="${l}">${h}</span>`;
 function wordHTML(w){
   if(w.lang==='ja')return esc(w.raw).replace(/([一-龯々]+)\[([^\]]+)\]/g,'<ruby>$1<rt>$2</rt></ruby>');
@@ -180,20 +198,36 @@ function render(focus){
   const l=S.lang;document.documentElement.dataset.lang=l;
   $('meta[name=theme-color]').content={es:'#1C3FAA',fr:'#7F2440',ja:'#12594C'}[l];
   $('#top').innerHTML=`<div class="brand">花砖外语</div><div class="langs" role="group" aria-label="选择语言">${Object.keys(LANGS).map(k=>`<button data-lang-to="${k}" aria-pressed="${k===l}">${LANGS[k].name}</button>`).join('')}</div><button class="plain" data-go="set">设置</button>`;
-  $('#nav').innerHTML=[['home','学习'],['words','词汇'],['verbs','变位'],['sound',LANGS[l].sound]].map(([k,n])=>`<button data-go="${k}" ${view.tab===k||(k==='home'&&view.tab==='unit')?'aria-current="page"':''}>${n}</button>`).join('');
-  $('#main').innerHTML=({home,unit,words,verbs,sound,set:settings})[view.tab](l);
+  $('#nav').innerHTML=[['home','学习'],['gram','语法'],['words','词汇'],['verbs','变位'],['sound',LANGS[l].sound]].map(([k,n])=>`<button data-go="${k}" ${view.tab===k||(k==='home'&&view.tab==='unit')||(k==='gram'&&view.tab==='topic')?'aria-current="page"':''}>${n}</button>`).join('');
+  $('#main').innerHTML=({home,gram,topic,unit,words,verbs,sound,set:settings})[view.tab](l);
   if(view.tab==='words')listWords();
   if(focus){scrollTo(0,0);$('#main').focus({preventScroll:true})}
 }
 function home(l){
   const total=allWords(l).length,n=allWords(l).filter(rec).length,d=due(l).length,next=C[l].find(u=>learned(u)<u.words.length),st=streak();
   const msg=n?`已点亮 ${n} / ${total} 块砖`:'每学会一个词，点亮一块砖';
-  const sub=(st?`连续学习 ${st} 天。`:'')+(d?`今天有 ${d} 个词该复习了。`:n?'今天没有要复习的词。':`一共 ${total} 个词，先从 6 个开始。`);
+  const sub=(st?`连续学习 ${st} 天。`:'')+(gdue(l).length?`有 ${gdue(l).length} 个语法专题该复习了。`:'')+(d?`今天有 ${d} 个词该复习了。`:n?'今天没有要复习的词。':`一共 ${total} 个词，先从 6 个开始。`);
   const main=d?`<button class="btn" data-start="review">复习 ${Math.min(d,20)} 个词</button>`:next?`<button class="btn" data-start="learn" data-u="${next.i}">学习：${next.zh}</button>`:`<button class="btn" data-start="mix">随机练习</button>`;
   return `<div class="home"><div class="left"><div class="wall">${wall(l)}</div><div class="hero-text"><div><strong>${msg}</strong><span class="soft">${sub}</span></div>${main}</div></div>
   <div class="units">${C[l].map(u=>`<button class="unit" data-unit="${u.i}">${rosette(l,u.i,learned(u)>0)}<span>${nat(l==='ja'?ruby(...Object.values(jaSplit(u.n))):esc(u.n),l)}<span class="soft">${u.zh}</span></span><span class="count">${learned(u)} / ${u.words.length}</span></button>`).join('')}</div></div>`;
 }
 const wordRow=w=>{const r=rec(w),k=r?r.l:0;return `<li><div class="w">${nat(wordHTML(w),w.lang)}<small>${esc(w.zh)}${genderNote(w)}　${nat(esc(w.en),'en')}${romaOn(w.lang)?`　${nat(romaji(w.r),'en')}`:''}</small></div><span class="lv" role="img" aria-label="记忆强度 ${k}，最高 7">${[1,3,5,7].map(x=>`<i class="${k>=x?'f':''}"></i>`).join('')}</span>${sayBtn(w.lang==='ja'&&w.s.length<2?w.r:w.s)}</li>`};
+const bars=k=>`<span class="lv" role="img" aria-label="掌握程度 ${k}，最高 7">${[1,3,5,7].map(x=>`<i class="${k>=x?'f':''}"></i>`).join('')}</span>`;
+function gram(l){
+  const d=gdue(l).length,done=G[l].filter(grec).length,nx=G[l].find(t=>!grec(t));
+  return `<div class="page"><h1>语法规则</h1><p class="soft">共 ${G[l].length} 个专题，从基础到进阶。先看讲解，再做 5 道题，每题都会说明原因。${done?`已学 ${done} 个。`:''}</p>
+  <div class="acts" style="margin:16px 0">${d?`<button class="btn" data-start="greview">复习 ${d} 个专题</button>`:nx?`<button class="btn" data-topic="${nx.i}">${done?'下一个':'开始'}：${esc(nx.n)}</button>`:''}${done>1?`<button class="btn second" data-start="gmix">混合练习</button>`:''}</div>
+  <div class="units">${G[l].map(t=>`<button class="unit topic" data-topic="${t.i}"><span class="num">${t.i+1}</span><span><b>${nat(esc(t.n),'zh')}</b><span class="soft">${esc(t.sub)}</span></span>${bars((grec(t)||{l:0}).l)}</button>`).join('')}</div></div>`;
+}
+function topic(l){
+  const t=G[l][view.t]||G[l][0],nx=G[l][t.i+1],r=grec(t);
+  return `<div class="page"><button class="plain" data-go="gram" style="margin-left:-8px">返回全部语法</button><div class="unit-head"><h1 style="font-size:30px">${esc(t.n)}</h1><p>${esc(t.sub)}</p></div>
+  <section class="block gram"><h2>规则</h2><ul class="rules">${t.p.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></section>
+  <section class="block"><h2>对照表</h2><div class="tbl"><table>${t.rows.map(w=>`<tr>${w.map(c=>`<td>${nat(ktxt(c))}</td>`).join('')}</tr>`).join('')}</table></div></section>
+  <section class="block"><h2>例句</h2><ul class="rows">${t.ex.map(e=>`<li><div class="w">${nat(ktxt(e.n))}<small>${esc(e.zh)}</small></div>${sayBtn(unb(e.n))}</li>`).join('')}</ul></section>
+  <section class="block"><h2>容易错的地方</h2><ul class="rows fix">${t.bad.map(b=>`<li><div class="w"><span class="x">错</span>${nat(`<s>${esc(b.a)}</s>`)}<br><span class="v">对</span>${nat(esc(b.c))}<small>${esc(b.why)}</small></div></li>`).join('')}</ul></section>
+  <div class="acts"><button class="btn" data-start="gram" data-t="${t.i}">${r?'再练一次':'做 5 道题'}</button>${r&&nx?`<button class="btn second" data-topic="${nx.i}">下一个：${esc(nx.n)}</button>`:''}</div>${r?`<p class="soft" style="margin-top:10px">上次答对 ${r.s} / 5 题。</p>`:''}</div>`;
+}
 function unit(l){
   const u=C[l][view.u],left=u.words.length-learned(u),j=jaSplit(u.n);
   const rows=u.gram.filter(g=>g.row).map(g=>`<tr>${g.row.map(c=>`<td lang="${l}"><span class="n" lang="${l}">${l==='ja'?jaCell(c):esc(c)}</span></td>`).join('')}</tr>`).join('');
@@ -277,6 +311,9 @@ function start(kind,d={}){
   }else if(kind==='conj'){
     const D=V[l],all=[];X.t=+d.t;D.list.forEach(v=>v[2+X.t].forEach((a,p)=>{if(!skipV(p))all.push({type:'conj',v,p,a,t:X.t})}));
     const seen=new Set();shuffle(all).forEach(c=>{if(!seen.has(c.v[0])&&X.q.length<12){seen.add(c.v[0]);X.q.push(c)}});
+  }else if(kind==='gram'){X.topic=G[l][+d.t];X.q=shuffle(X.topic.qs).map(g=>({type:'gram',g}));
+  }else if(kind==='greview'){X.q=gdue(l).slice(0,4).flatMap(t=>shuffle(t.qs).map(g=>({type:'gram',g})));
+  }else if(kind==='gmix'){X.q=shuffle(G[l].filter(grec).flatMap(t=>t.qs)).slice(0,12).map(g=>({type:'gram',g}));
   }else if(kind==='kana'){
     const f=kanaScript(),all=window.KANA.rows.flatMap(r=>[...r[1]]).filter(k=>k!=='　'&&!'をぢづ'.includes(k));
     shuffle(all).sort((a,b)=>kl(f(a))-kl(f(b))).slice(0,15).forEach((k,i)=>X.q.push({type:'kana',k,f,rev:i%2===1,all}));
@@ -319,6 +356,8 @@ function show(){
     const s=it.s;let t=s.toks.map(x=>x);
     if(t.length<5){const have=new Set(t.map(x=>x.s.toLowerCase()));const ex=shuffle(C[l][s.u].sents.filter(o=>o!==s).flatMap(o=>o.toks)).filter(x=>!have.has(x.s.toLowerCase())&&x.s.length>1);if(ex[0])t=[...t,ex[0]]}
     it.t=shuffle(t);b=`<p class="ask">把词排成句子</p><div class="big zh" style="font-size:25px">${esc(s.zh)}</div><div class="line" id="line" aria-label="你的句子"></div><div class="bank" id="bank"></div>`;foot='检查';
+  }else if(it.type==='gram'){const g=it.g;
+    b=`<p class="ask">选出正确的填空</p><div class="big n stem" lang="${l}">${ktxt(g.n).replace('___','<span class="gap" aria-label="空格"></span>')}</div><p class="soft">${esc(g.zh)}</p>`+opt(shuffle(g.o),o=>nat(ktxt(o),l),g.right);
   }else if(it.type==='kana'){
     const k=it.k,c=shuffle([k,...shuffle(it.all.filter(x=>RO[x]!==RO[k])).slice(0,3)]);if(!it.rev)auto=k;
     b=`<p class="ask">${it.rev?'哪个假名读这个音？':'这个假名怎么读？'}</p><div class="big n" style="font-size:72px;line-height:1.3" lang="${it.rev?'en':'ja'}">${it.rev?RO[k]:it.f(k)}</div>`+opt(c,o=>it.rev?nat(it.f(o),'ja'):nat(RO[o],'en'),k).replace('"opts"','"opts two"');if(!it.rev)auto='';
@@ -346,7 +385,7 @@ function judge(inp,l,surf,read){
   const a=f(inp),b=f(surf);if(a===b)return 2;if(!a)return 0;const d=x=>bare(x).replace(/ñ/g,'n');return d(a)===d(b)?1:0;
 }
 function check(val){
-  const it=X.q[X.i],l=X.lang;if(X.done)return;let ok=false,note='',full='',zh='',voice='';
+  const it=X.q[X.i],l=X.lang;if(X.done)return;let ok=false,note='',full='',zh='',voice='',why='';
   const w=it.w;
   if(it.type==='build'){const s=it.s,got=X.sel.map(k=>it.t[k].s).join(''),want=s.toks.map(t=>t.s).join('');
     const g=flat(got),sv=flat("s'il vous plaît"),set=[flat(want),...s.alts];
@@ -362,6 +401,8 @@ function check(val){
     ok=r>0;if(r===1)note=l==='ja'?'注意长音':'注意重音符号，写错可能变成别的时态';const j=jaSplit(list[0]);full=ruby(j.s,j.r);zh=`${jaSplit(it.v[0]).s}　${V[l].persons[it.p]}`;voice=j.s;
     if(list.length>1&&l==='fr')note+=(note?'。':'')+'主语是女性时，过去分词要加 e';
   }else if(it.type==='kana'){ok=val===it.k;full=it.f(it.k)+'　'+RO[it.k];voice=it.k;const k=it.f(it.k);if(!it.again)S.k[k]=ok?kl(k)+1:0;
+  }else if(it.type==='gram'){const g=it.g,sep=g.right.endsWith("'")?/___ ?/:'___';ok=val===g.right;full=ktxt(g.n.replace(sep,g.right));voice=unb(g.n.replace(sep,g.right));why=g.why;
+    if(!it.again){const o=X.gs=X.gs||{},k=gk(g.g);(o[k]=o[k]||{t:g.g,n:0,ok:0}).n++;if(ok)o[k].ok++}
   }else if(it.type==='gender'){ok=val===w.g;full=wordHTML(w);zh=w.zh+(w.g==='m'?'，阳性':'，阴性');voice=w.s;
   }else{ok=val===w;full=wordHTML(w);zh=w.zh;voice=wSay(w);if(romaOn(l))note=romaji(w.r)}
   X.done=true;
@@ -375,7 +416,7 @@ function check(val){
   if($('#type'))$('#type').readOnly=true;
   document.querySelectorAll('.tok,.keys button').forEach(b=>b.disabled=true);
   const f=$('#foot');f.hidden=false;f.className='s-foot '+(ok?'ok':'bad');
-  f.innerHTML=`<div><div class="fb"><div><b>${ok?'答对了':'正确答案'}</b><br>${nat(full,it.type==='kana'?'ja':l)}<br><span class="soft">${esc(zh)}${note?`　${nat(esc(note),'zh')}`:''}</span></div>${canSay(l)?sayBtn(voice):''}</div><button class="btn" data-act="next">继续</button></div>`;
+  f.innerHTML=`<div><div class="fb"><div><b>${ok?'答对了':'正确答案'}</b><br>${nat(full,it.type==='kana'?'ja':l)}<br>${why?`<span class="why">${esc(why)}</span>`:`<span class="soft">${esc(zh)}${note?`　${nat(esc(note),'zh')}`:''}</span>`}</div>${canSay(l)?sayBtn(voice):''}</div><button class="btn" data-act="next">继续</button></div>`;
   f.querySelector('.btn').focus({preventScroll:true});
   if(S.set.auto&&!X.mute&&canSay(l)&&it.type!=='listen'&&it.type!=='mean')say(voice,l);
 }
@@ -386,9 +427,12 @@ function next(){
   X.i++;show();
 }
 function finish(){
+  // 语法专题：完整做完 5 题才记录；答对 4 题以上进入下一个复习间隔
+  if(X.gs&&X.kind!=='gmix')for(const k in X.gs){const o=X.gs[k];if(o.n<5)continue;const r=S.g[k],t=dayNum(),good=o.ok>=4;
+    const lv=!good?1:!r?1:r.d<=t?Math.min(7,r.l+1):r.l;S.g[k]={l:lv,d:good&&r&&r.d>t?r.d:t+GAP[lv],s:o.ok,t:Date.now()}}
   const n=X.ok+X.bad,u=X.u,d=due(X.lang).length;save();
   const news=X.news.length;
-  $('#session').innerHTML=`<div class="s-top"></div><div class="s-body done"><h1 style="font-size:30px;line-height:1.3">${news?`墙上多了 ${news} 块砖`:'练习完成'}</h1><p class="soft" style="margin-top:6px">${n?`第一次就答对 ${X.ok} / ${n} 题。`:''}${news?'明天复习时再见到它们。':''}</p>${u?`<div class="strip" style="margin:24px 0">${strip(u,X.news)}</div>`:''}${X.kind==='review'&&d?`<p>还有 ${d} 个词等着复习。</p>`:''}</div><div class="s-foot"><div><button class="btn" data-act="quit">完成</button></div></div>`;
+  $('#session').innerHTML=`<div class="s-top"></div><div class="s-body done"><h1 style="font-size:30px;line-height:1.3">${news?`墙上多了 ${news} 块砖`:'练习完成'}</h1><p class="soft" style="margin-top:6px">${n?`第一次就答对 ${X.ok} / ${n} 题。`:''}${news?'明天复习时再见到它们。':''}</p>${u?`<div class="strip" style="margin:24px 0">${strip(u,X.news)}</div>`:''}${X.topic?`<p style="margin-top:16px">${S.g[gk(X.topic)].s>=4?'这条规则掌握得不错，过几天会提醒你复习。':'建议回到讲解再看一遍，明天复习。'}</p>`:''}${X.kind==='review'&&d?`<p>还有 ${d} 个词等着复习。</p>`:''}</div><div class="s-foot"><div><button class="btn" data-act="quit">完成</button></div></div>`;
   $('#session .btn').focus({preventScroll:true});X.over=true;
 }
 
@@ -396,9 +440,10 @@ function finish(){
 document.addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;const d=b.dataset;
   if(d.say!==undefined)return say(d.say,X?X.lang:S.lang);
-  if(d.langTo){S.lang=d.langTo;save();view={tab:['unit','set'].includes(view.tab)?'home':view.tab};return render(true)}
+  if(d.langTo){S.lang=d.langTo;save();view={tab:view.tab==='topic'?'gram':['unit','set'].includes(view.tab)?'home':view.tab};return render(true)}
   if(d.go){view={tab:d.go};return render(true)}
   if(d.unit){view={tab:'unit',u:+d.unit};return render(true)}
+  if(d.topic){view={tab:'topic',t:+d.topic};return render(true)}
   if(d.start)return start(d.start,d);
   if(d.filter){view.f=d.filter;return render()}
   if(d.verb){view.v=+d.verb;return render()}
